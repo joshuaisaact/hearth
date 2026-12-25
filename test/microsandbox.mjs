@@ -17,9 +17,20 @@ async function track(promise) {
   return vm;
 }
 async function offline(vm) {
-  const result = await vm.exec("ls /sys/class/net");
+  // Some guest kernels register a virtual dummy0 even without a NIC.
+  const result = await vm.exec(`
+    set -eu
+    for iface in /sys/class/net/*; do
+      test ! -e "$iface/device"
+      basename "$iface"
+    done
+    cat /proc/net/route >&2
+  `);
   assert.equal(result.exitCode, 0);
-  assert.equal(result.stdout.trim(), "lo");
+  const interfaces = result.stdout.trim().split("\n");
+  assert.ok(interfaces.includes("lo"));
+  assert.deepEqual(interfaces.filter(name => name !== "dummy0"), ["lo"]);
+  assert.doesNotMatch(result.stderr, /^\S+\s+00000000\s/m);
 }
 
 try {
