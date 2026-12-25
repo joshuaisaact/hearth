@@ -3,14 +3,25 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { LocalContext } from "microsandbox";
 import { Sandbox } from "../dist/index.js";
 
 const options = { runtime: "microsandbox" };
 const name = "test-" + randomUUID();
 const dir = await mkdtemp(join(tmpdir(), "hearth-"));
+// Exercise cold preparation in an isolated store, even on a developer machine.
+process.env.HOME = dir;
+assert.equal(homedir(), dir);
 const instances = new Set();
 const saved = [];
+const local = new LocalContext({ home: join(homedir(), ".hearth", "msb") });
+async function baseId(memoryMib) {
+  const bases = (await local.snapshots.list()).filter(g =>
+    g.name.startsWith("base-") && g.name.endsWith("-" + memoryMib));
+  assert.equal(bases.length, 1);
+  return (await bases[0].getCheckpoint("saved")).id;
+}
 async function track(promise) {
   const vm = await promise;
   instances.add(vm);
@@ -34,7 +45,10 @@ async function offline(vm) {
 }
 
 try {
+  const start = performance.now();
   const source = await track(Sandbox.create({ ...options, memoryMib: 512 }));
+  const firstMs = performance.now() - start;
+  const base = await baseId(512);
   assert.equal(source.runtime, "microsandbox");
   await offline(source);
   assert.deepEqual(await source.exec('printf "%s:%s" "$PWD" "$VALUE"; printf err >&2; exit 7', {
@@ -59,6 +73,16 @@ try {
 
   await source.writeFile("/root/state", "disk");
   await source.writeFile("/dev/shm/state", "ram");
+  const warmStart = performance.now();
+  const clean = await track(Sandbox.create({ ...options, memoryMib: 512 }));
+  const warmMs = performance.now() - warmStart;
+  await offline(clean);
+  assert.equal(await baseId(512), base);
+  assert.equal((await clean.exec("test ! -e /root/state && test ! -e /dev/shm/state")).exitCode, 0);
+  await clean.destroy();
+  assert.deepEqual(await Sandbox.listSnapshots(options), []);
+  console.log("PASS reusable clean base, first/warm create ms", Math.round(firstMs), Math.round(warmMs));
+
   await source.checkpoint(name);
   saved.push(name);
   await assert.rejects(source.checkpoint(name));
@@ -74,14 +98,26 @@ try {
 
   // Keep siblings alive concurrently. The runtime serializes capture on one source.
   const before = await availableKiB();
+  const forkStart = performance.now();
   const a = await track(source.fork());
+  const forkMs = performance.now() - forkStart;
   const b = await track(source.fork());
   await Promise.all([offline(a), offline(b)]);
   assert.equal(await a.readFile("/dev/shm/state"), "current");
   await Promise.all([a.writeFile("/root/state", "a"), b.writeFile("/root/state", "b")]);
   assert.deepEqual(await Promise.all([source, a, b].map(vm => vm.readFile("/root/state"))),
     ["parent", "a", "b"]);
-  console.log("PASS sibling forks, host MemAvailable delta KiB (includes host noise)", before - await availableKiB());
+  await a.writeFile("/dev/shm/state", "private");
+  assert.deepEqual(await Promise.all([source, b].map(vm => vm.readFile("/dev/shm/state"))),
+    ["current", "current"]);
+  const nested = await track(a.fork());
+  await offline(nested);
+  assert.equal(await nested.readFile("/dev/shm/state"), "private");
+  await nested.writeFile("/root/state", "nested");
+  assert.equal(await a.readFile("/root/state"), "a");
+  await nested.destroy();
+  console.log("PASS native siblings and nested fork, first fork ms", Math.round(forkMs),
+    "host MemAvailable delta KiB (includes host noise)", before - await availableKiB());
 
   await source.destroy();
   await b.destroy();
@@ -91,14 +127,37 @@ try {
   const reopened = await track(Sandbox.fromSnapshot(branchName, options));
   await offline(reopened);
   assert.equal(await reopened.readFile("/root/state"), "a");
-  assert.equal(await reopened.readFile("/dev/shm/state"), "current");
-  console.log("PASS reopen saved branch after parent and siblings exit");
+  assert.equal(await reopened.readFile("/dev/shm/state"), "private");
+  const next = await track(reopened.fork());
+  await reopened.destroy();
+  await offline(next);
+  assert.equal(await next.readFile("/root/state"), "a");
+  await next.destroy();
+  console.log("PASS reopen saved branch and fork after original parent exits");
+
+  // The previous adapter saved directly from a disableNetwork() guest.
+  const legacyName = name + "-legacy";
+  const legacy = await local.sandboxes.builder("old-" + randomUUID())
+    .image("ubuntu:24.04").cpus(2).memory(512).disableNetwork().create();
+  try {
+    await legacy.fs().write("/root/legacy", "old format");
+    await legacy.snapshotWith("hearth-" + legacyName, c => c.initialCheckpoint("saved").full());
+    saved.push(legacyName);
+  } finally {
+    await legacy.destroy({ force: true });
+  }
+  const prior = await track(Sandbox.fromSnapshot(legacyName, options));
+  const derived = await track(prior.fork());
+  await offline(prior);
+  await offline(derived);
+  assert.equal(await derived.readFile("/root/legacy"), "old format");
+  console.log("PASS direct offline snapshot compatibility and native fork");
 } finally {
   for (const vm of [...instances].reverse()) await vm.destroy();
   for (const id of saved.reverse()) await Sandbox.deleteSnapshot(id, options);
+  assert.deepEqual(await Sandbox.listSnapshots(options), []);
   await rm(dir, { recursive: true, force: true });
 }
-assert.ok(!(await Sandbox.listSnapshots(options)).some(s => saved.includes(s.id)));
 console.log("PASS cleanup");
 
 async function availableKiB() {
