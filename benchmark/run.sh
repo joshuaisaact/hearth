@@ -10,7 +10,7 @@ bench=$PWD
 work=$(mktemp -d "$HOME/hb.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/fc"
-git archive ad51c113027e974193ee3c5b5d75b850e81a68bf | tar -x -C "$work/fc"
+git -C .. archive ad51c113027e974193ee3c5b5d75b850e81a68bf | tar -x -C "$work/fc"
 npm ci --ignore-scripts --no-audit --no-fund
 cd "$work/fc"
 ln -s "$bench/node_modules" node_modules
