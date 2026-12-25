@@ -124,6 +124,25 @@ describe.skipIf(Number(process.versions.node.split(".")[0]) < 22)("Microsandbox 
     expect(fake.builder.create).toHaveBeenCalledOnce();
   });
 
+  it("opens the winning base if another process publishes it first", async () => {
+    const { SnapshotAlreadyExistsError } = await import("microsandbox");
+    fake.seed.snapshotWith.mockImplementationOnce(async key => {
+      fake.snapshots.list.mockResolvedValueOnce([{ name: key, ...fake.saved }]);
+      throw new SnapshotAlreadyExistsError("base already exists");
+    });
+    await Sandbox.create(options);
+    expect(fake.seed.destroy).toHaveBeenCalledOnce();
+    expect(fake.saved.getCheckpoint).toHaveBeenCalledWith("saved");
+    expect(fake.checkpoint.spawnSandboxWith).toHaveBeenCalledOnce();
+  });
+
+  it("never caches a seed with networking enabled", async () => {
+    fake.seed.config.mockResolvedValueOnce({ kind: "local", spec: { network: { enabled: true } } });
+    await expect(Sandbox.create(options)).rejects.toThrow("offline");
+    expect(fake.seed.destroy).toHaveBeenCalledOnce();
+    expect(fake.seed.snapshotWith).not.toHaveBeenCalled();
+  });
+
   it("cleans up a failed seed and allows another preparation", async () => {
     fake.seed.snapshotWith.mockRejectedValueOnce(new Error("disk full"));
     await expect(Sandbox.create(options)).rejects.toThrow("disk full");

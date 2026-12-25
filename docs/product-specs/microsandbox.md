@@ -10,10 +10,18 @@ restore, live forks and explicit disposal. Separate the two snapshot stores. Ref
 a duplicate without destroying the source. Restored clients must open new streams.
 Test that RAM and disk state survive and children cannot change the parent.
 
-Microsandbox 0.8.7 rejects native forks of offline guests at its host resource
-authorization check. Each Hearth fork captures a temporary full checkpoint, restores
-an offline child with copy-on-write memory and removes the checkpoint. This adds a
-full capture per fork. Reuse a named checkpoint to branch repeatedly from one state.
+Prepare a clean base with networking explicitly disabled on the first request for
+each guest memory size. Key the internal cache by base version, SDK, image, host
+platform, architecture, CPU count and memory. Exclude bases from the named
+checkpoint API. Concurrent calls share preparation and each gets a private restore.
+
+Microsandbox 0.8.7 rejects native forks of directly created offline guests. Use
+the captured hardware layout when restoring a full local checkpoint. Check the
+manifest and checkpoint identity before restore. Refuse network resources and
+virtio network devices, incompatible base geometry and missing device metadata.
+Check the local runtime reports networking disabled for every seed, restore
+and native child. Destroy an unverified VM. Never request host resource
+inheritance or retry a failed native fork with a weaker policy.
 
 Keep existing Hearthfiles, Claude integration, daemon sessions, network opt-in,
 and Git workflows on their existing paths. Migration depends on measured behavior

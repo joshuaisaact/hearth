@@ -48,10 +48,16 @@ npm run build
 node dist/cli/hearth.js shell --runtime microsandbox
 ```
 
-This path skips Flint setup, Docker and the Hearth daemon. The host downloads
-the Ubuntu image on first use. The guest has no network adapter or shared
-project folder. Exiting the CLI shell destroys the temporary VM. To prepare
-a reusable environment, save a named checkpoint from the SDK.
+This path skips Flint setup, Docker and the Hearth daemon. On first use the
+host downloads Ubuntu, boots a guest with networking disabled and saves a
+clean base checkpoint. Each session restores a private copy. Exiting the CLI
+shell destroys that session. The guest has no network adapter or shared
+project folder.
+
+Hearth stores one base per memory size (default 2048 MiB), platform, architecture
+and base version under `~/.hearth/msb`. Allow disk space for each size you use.
+These bases persist across restarts and stay separate from the user snapshot
+list. To save your own setup, use a named checkpoint from the SDK.
 
 ```typescript
 import { Sandbox } from "hearth";
@@ -89,11 +95,14 @@ try {
 - Full snapshots include guest memory and disk. Keep `~/.hearth/msb` private.
   Flint snapshots and Hearthfiles use a different store. Reconnect streams
   after restoring. Finish interactive commands before checkpointing or forking.
-- `fork()` saves a temporary full checkpoint, restores an offline child with
-  copy-on-write memory, then removes the checkpoint. Allow disk space for the
-  capture. Microsandbox 0.8.7 refuses native forks of these offline guests.
-  To start several children from the same state, call `checkpoint()` once
-  and reuse its name with `Sandbox.fromSnapshot()`.
+- `fork()` uses Microsandbox's native fork to branch the live VM, including
+  changes since the last save. It works on restored sessions and on children.
+  No temporary named checkpoint is created. Use `Sandbox.fromSnapshot()` for
+  repeated starts from a fixed saved state.
+- Hearth checks the checkpoint's captured devices before restoring and checks
+  the runtime's network configuration before returning a VM. An incompatible
+  snapshot or refused native fork raises an error. Only restore trusted local
+  snapshots. The device check depends on the Microsandbox 0.8.7 file format.
 - Use `uploadFile(host, guest)` and `downloadFile(guest, host)` for individual
   files. Streaming `spawn` supports stdin, resize and terminal output. Directory
   transfers, network opt-in, port forwarding, remote connections, Claude and

@@ -151,7 +151,17 @@ try {
   await offline(prior);
   await offline(derived);
   assert.equal(await derived.readFile("/root/legacy"), "old format");
+  await prior.destroy();
+  await derived.destroy();
   console.log("PASS direct offline snapshot compatibility and native fork");
+
+  const standard = await track(Sandbox.create(options));
+  await offline(standard);
+  assert.notEqual(await baseId(2048), base);
+  assert.equal(await baseId(512), base);
+  const standardChild = await track(standard.fork());
+  await offline(standardChild);
+  console.log("PASS distinct 512 MiB and default 2 GiB bases and offline default fork");
 } finally {
   for (const vm of [...instances].reverse()) await vm.destroy();
   for (const id of saved.reverse()) await Sandbox.deleteSnapshot(id, options);
