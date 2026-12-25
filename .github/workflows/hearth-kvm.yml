@@ -1,0 +1,34 @@
+name: Hearth KVM comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [bench/hearth-kvm-compare]
+    paths: ['benchmark/**', '.github/workflows/hearth-kvm.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check virtualization and allow runner user access
+        run: |
+          ls -l /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          python3 -c 'import fcntl,os; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xae00)==12'
+          df -hT .
+          lscpu | head -18
+      - run: bash benchmark/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hearth-kvm
+          path: benchmark/results*.json
+          if-no-files-found: ignore
