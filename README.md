@@ -38,7 +38,7 @@ Cloud sandboxes (E2B, Daytona, Modal) add latency, cost, and a dependency on som
 The default is Flint. To try a local, offline Ubuntu 24.04 guest with the
 [Microsandbox](https://github.com/microsandbox/microsandbox) SDK, use Node.js
 22+ on a supported virtualization host (Linux requires access to `/dev/kvm`).
-Install the optional peer alongside Hearth. A development checkout already
+Install the optional peer with `npm install microsandbox@0.8.7`. A checkout already
 includes it after `npm ci` and `npm run build`.
 
 ```bash
@@ -89,6 +89,11 @@ try {
 - Full snapshots include guest memory and disk. Keep `~/.hearth/msb` private.
   Flint snapshots and Hearthfiles use a different store. Reconnect streams
   after restoring. Finish interactive commands before checkpointing or forking.
+- `fork()` saves a temporary full checkpoint, restores an offline child with
+  copy-on-write memory, then removes the checkpoint. Allow disk space for the
+  capture. Microsandbox 0.8.7 refuses native forks of these offline guests.
+  To start several children from the same state, call `checkpoint()` once
+  and reuse its name with `Sandbox.fromSnapshot()`.
 - Use `uploadFile(host, guest)` and `downloadFile(guest, host)` for individual
   files. Streaming `spawn` supports stdin, resize and terminal output. Directory
   transfers, network opt-in, port forwarding, remote connections, Claude and

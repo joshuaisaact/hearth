@@ -5,7 +5,7 @@ import { shellCommand } from "../cli/shell.js";
 
 const fake = vi.hoisted(() => {
   const vm = {
-    snapshotWith: vi.fn(), destroy: vi.fn(), fork: vi.fn(), execStreamWith: vi.fn(),
+    snapshotWith: vi.fn(), destroy: vi.fn(), execStreamWith: vi.fn(),
     attach: vi.fn(), execWith: vi.fn(),
   };
   const builder = {
@@ -80,6 +80,32 @@ describe.skipIf(Number(process.versions.node.split(".")[0]) < 22)("Microsandbox 
     expect(fake.sandboxes.restore).toHaveBeenCalledWith("hearth-dev:saved");
     expect(fake.builder.disableNetwork).toHaveBeenCalledTimes(2);
     expect(fake.builder.cowMemory).toHaveBeenCalledOnce();
+  });
+
+  it("removes the temporary checkpoint if a fork cannot start", async () => {
+    const vm = await Sandbox.create(options);
+    const remove = vi.fn();
+    const spawnSandboxWith = vi.fn().mockRejectedValue(new Error("restore failed"));
+    fake.vm.snapshotWith.mockResolvedValueOnce({ snapshot: { remove }, checkpoint: { spawnSandboxWith } });
+    await expect(vm.fork()).rejects.toThrow("restore failed");
+    expect(remove).toHaveBeenCalledOnce();
+    expect(fake.vm.destroy).not.toHaveBeenCalled();
+  });
+
+  it("disposes of the child if temporary checkpoint cleanup fails", async () => {
+    const vm = await Sandbox.create(options);
+    const child = { destroy: vi.fn() };
+    const remove = vi.fn().mockRejectedValue(new Error("busy"));
+    const spawnSandboxWith = vi.fn(configure => {
+      configure(fake.builder);
+      return child;
+    });
+    fake.vm.snapshotWith.mockResolvedValueOnce({ snapshot: { remove }, checkpoint: { spawnSandboxWith } });
+    await expect(vm.fork()).rejects.toThrow("busy");
+    expect(fake.builder.disableNetwork).toHaveBeenCalledTimes(2);
+    expect(fake.builder.cowMemory).toHaveBeenCalledOnce();
+    expect(child.destroy).toHaveBeenCalledWith({ force: true });
+    expect(fake.vm.destroy).not.toHaveBeenCalled();
   });
 
   it("retains the original on failed save and permits retry after failed destroy", async () => {

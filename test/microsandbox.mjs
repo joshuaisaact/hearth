@@ -10,7 +10,7 @@ const options = { runtime: "microsandbox" };
 const name = "test-" + randomUUID();
 const dir = await mkdtemp(join(tmpdir(), "hearth-"));
 const instances = new Set();
-let saved = false;
+const saved = [];
 async function track(promise) {
   const vm = await promise;
   instances.add(vm);
@@ -60,7 +60,7 @@ try {
   await source.writeFile("/root/state", "disk");
   await source.writeFile("/dev/shm/state", "ram");
   await source.checkpoint(name);
-  saved = true;
+  saved.push(name);
   await assert.rejects(source.checkpoint(name));
   await source.writeFile("/root/state", "parent");
   await source.writeFile("/dev/shm/state", "current");
@@ -82,12 +82,23 @@ try {
   assert.deepEqual(await Promise.all([source, a, b].map(vm => vm.readFile("/root/state"))),
     ["parent", "a", "b"]);
   console.log("PASS sibling forks, host MemAvailable delta KiB (includes host noise)", before - await availableKiB());
+
+  await source.destroy();
+  await b.destroy();
+  const branchName = name + "-branch";
+  await a.snapshot(branchName);
+  saved.push(branchName);
+  const reopened = await track(Sandbox.fromSnapshot(branchName, options));
+  await offline(reopened);
+  assert.equal(await reopened.readFile("/root/state"), "a");
+  assert.equal(await reopened.readFile("/dev/shm/state"), "current");
+  console.log("PASS reopen saved branch after parent and siblings exit");
 } finally {
   for (const vm of [...instances].reverse()) await vm.destroy();
-  if (saved) await Sandbox.deleteSnapshot(name, options);
+  for (const id of saved.reverse()) await Sandbox.deleteSnapshot(id, options);
   await rm(dir, { recursive: true, force: true });
 }
-assert.ok(!(await Sandbox.listSnapshots(options)).some(s => s.id === name));
+assert.ok(!(await Sandbox.listSnapshots(options)).some(s => saved.includes(s.id)));
 console.log("PASS cleanup");
 
 async function availableKiB() {
