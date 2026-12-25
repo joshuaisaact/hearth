@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { ExecHandle, ExecOptionsBuilder, Sandbox as VM } from "microsandbox";
+import type { ExecHandle, ExecOptionsBuilder, RestoreBuilder, Sandbox as VM } from "microsandbox";
 import type { SpawnHandle } from "../agent/client.js";
 import { ResourceError } from "../errors.js";
 import type { ExecOptions, ExecResult, SnapshotInfo, SpawnOptions } from "../sandbox/types.js";
@@ -35,11 +35,14 @@ export async function create(memoryMib = 2048): Promise<MicrosandboxInstance> {
   return new Instance(vm);
 }
 
+function offlineRestore(builder: RestoreBuilder) {
+  return builder.name("hearth-" + randomUUID()).disableNetwork().cowMemory();
+}
+
 export async function restore(name: string): Promise<MicrosandboxInstance> {
   const selector = group(name) + ":saved";
   const local = await context();
-  return new Instance(await local.sandboxes.restore(selector)
-    .name("hearth-" + randomUUID()).disableNetwork().cowMemory().restore());
+  return new Instance(await offlineRestore(local.sandboxes.restore(selector)).restore());
 }
 
 export async function listSnapshots(): Promise<SnapshotInfo[]> {
@@ -109,7 +112,23 @@ class Instance implements MicrosandboxInstance {
   }
 
   async fork(): Promise<MicrosandboxInstance> {
-    return new Instance(await this.live.fork("hearth-" + randomUUID()));
+    // 0.8.7 refuses native fork for disableNetwork() guests. Restore an
+    // explicit checkpoint without inheriting any host resource bindings.
+    const { snapshot, checkpoint } = await this.live.snapshotWith(
+      "branch-" + randomUUID(), capture => capture.initialCheckpoint("saved").full(),
+    );
+    let child: VM | undefined;
+    try {
+      child = await checkpoint.spawnSandboxWith(offlineRestore);
+      return new Instance(child);
+    } finally {
+      try {
+        await snapshot.remove();
+      } catch (error) {
+        await child?.destroy({ force: true });
+        throw error;
+      }
+    }
   }
 
   async checkpoint(name: string): Promise<string> {
