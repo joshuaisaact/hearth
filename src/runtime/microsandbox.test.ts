@@ -1,30 +1,58 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sandbox } from "../sandbox/sandbox.js";
 import { parseShellOptions } from "../cli/shell-options.js";
 import { shellCommand } from "../cli/shell.js";
 
 const fake = vi.hoisted(() => {
+  const config = vi.fn().mockResolvedValue({ kind: "local", spec: { network: { enabled: false } } });
   const vm = {
-    snapshotWith: vi.fn(), destroy: vi.fn(), execStreamWith: vi.fn(),
-    attach: vi.fn(), execWith: vi.fn(),
+    snapshotWith: vi.fn(), destroy: vi.fn(), execStreamWith: vi.fn(), config,
+    attach: vi.fn(), execWith: vi.fn(), fork: vi.fn(),
   };
+  const seed = { config, destroy: vi.fn(), snapshotWith: vi.fn() };
   const builder = {
     image: vi.fn().mockReturnThis(), memory: vi.fn().mockReturnThis(),
     cpus: vi.fn().mockReturnThis(), disableNetwork: vi.fn().mockReturnThis(),
     name: vi.fn().mockReturnThis(), cowMemory: vi.fn().mockReturnThis(),
-    create: vi.fn().mockResolvedValue(vm), restore: vi.fn().mockResolvedValue(vm),
+    create: vi.fn().mockResolvedValue(seed),
   };
-  const sandboxes = { builder: vi.fn(() => builder), restore: vi.fn(() => builder) };
-  return { vm, builder, sandboxes };
+  const checkpoint = {
+    reference: "", referenceKind: "path", scope: "full",
+    state: vi.fn().mockResolvedValue({ kind: "checkpoint", checkpointId: "test" }),
+    spawnSandboxWith: vi.fn(configure => { configure(builder); return vm; }),
+  };
+  seed.snapshotWith.mockResolvedValue({ checkpoint });
+  const saved = { getCheckpoint: vi.fn().mockResolvedValue(checkpoint) };
+  const snapshots = { list: vi.fn().mockResolvedValue([]), get: vi.fn().mockResolvedValue(saved) };
+  const sandboxes = { builder: vi.fn(() => builder) };
+  return { vm, seed, checkpoint, builder, sandboxes, snapshots, saved };
 });
 vi.mock("microsandbox", () => ({
-  LocalContext: class { sandboxes = fake.sandboxes; },
+  LocalContext: class { sandboxes = fake.sandboxes; snapshots = fake.snapshots; },
+  SnapshotAlreadyExistsError: class extends Error {},
 }));
 
 const options = { runtime: "microsandbox" } as const;
-beforeEach(() => {
+beforeAll(async () => {
+  fake.checkpoint.reference = await mkdtemp(join(tmpdir(), "hearth-unit-"));
+  await mkdir(join(fake.checkpoint.reference, "checkpoint"));
+});
+afterAll(async () => {
+  await rm(fake.checkpoint.reference, { recursive: true, force: true });
+});
+async function manifest(overrides = {}) {
+  await writeFile(join(fake.checkpoint.reference, "checkpoint", "checkpoint.json"), JSON.stringify({
+    checkpoint_id: "test", resources: [{ kind: "disk" }], devices: [{ device_type: 2 }],
+    geometry: { memory_mib: 2048, vcpus: 2 }, ...overrides,
+  }));
+}
+beforeEach(async () => {
   vi.clearAllMocks();
   fake.vm.destroy.mockResolvedValue(undefined);
+  await manifest();
 });
 
 describe("runtime selection", () => {
@@ -59,7 +87,10 @@ describe("runtime selection", () => {
 
 describe.skipIf(Number(process.versions.node.split(".")[0]) < 22)("Microsandbox adapter", () => {
   it("requests a local offline guest and idempotent disposal", async () => {
+    await manifest({ geometry: { memory_mib: 512, vcpus: 2 } });
     const vm = await Sandbox.create({ ...options, memoryMib: 512 });
+    expect(fake.seed.destroy).toHaveBeenCalledOnce();
+    expect(fake.seed.snapshotWith).toHaveBeenCalledOnce();
     expect(vm.runtime).toBe("microsandbox");
     expect(fake.builder.disableNetwork).toHaveBeenCalledOnce();
     expect(fake.builder.memory).toHaveBeenCalledWith(512);
@@ -77,35 +108,63 @@ describe.skipIf(Number(process.versions.node.split(".")[0]) < 22)("Microsandbox 
     expect(capture.full).toHaveBeenCalledOnce();
     expect(fake.vm.destroy).not.toHaveBeenCalled();
     await Sandbox.fromSnapshot("dev", options);
-    expect(fake.sandboxes.restore).toHaveBeenCalledWith("hearth-dev:saved");
-    expect(fake.builder.disableNetwork).toHaveBeenCalledTimes(2);
-    expect(fake.builder.cowMemory).toHaveBeenCalledOnce();
+    expect(fake.snapshots.get).toHaveBeenCalledWith("hearth-dev");
+    expect(fake.saved.getCheckpoint).toHaveBeenCalledWith("saved");
+    expect(fake.builder.disableNetwork).toHaveBeenCalledOnce();
+    expect(fake.builder.cowMemory).toHaveBeenCalledTimes(2);
   });
 
-  it("removes the temporary checkpoint if a fork cannot start", async () => {
+  it("shares preparation across concurrent creates and reuses a cached base", async () => {
+    await Promise.all([Sandbox.create(options), Sandbox.create(options)]);
+    const key = fake.seed.snapshotWith.mock.calls[0][0];
+    fake.snapshots.list.mockResolvedValueOnce([{ name: key, ...fake.saved }]);
+    await Sandbox.create(options);
+    expect(fake.seed.snapshotWith).toHaveBeenCalledOnce();
+    expect(fake.checkpoint.spawnSandboxWith).toHaveBeenCalledTimes(3);
+    expect(fake.builder.create).toHaveBeenCalledOnce();
+  });
+
+  it("cleans up a failed seed and allows another preparation", async () => {
+    fake.seed.snapshotWith.mockRejectedValueOnce(new Error("disk full"));
+    await expect(Sandbox.create(options)).rejects.toThrow("disk full");
+    expect(fake.seed.destroy).toHaveBeenCalledOnce();
+    await Sandbox.create(options);
+    expect(fake.builder.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects network devices, missing metadata and mismatched checkpoints before restore", async () => {
+    for (const invalid of [
+      { resources: [{ kind: "network" }] }, { devices: [{ device_type: 1 }] },
+      { resources: [] }, { devices: null }, { checkpoint_id: "other" },
+    ]) {
+      await manifest(invalid);
+      await expect(Sandbox.fromSnapshot("dev", options)).rejects.toThrow("offline");
+    }
+    await manifest({ geometry: { memory_mib: 512, vcpus: 2 } });
+    await expect(Sandbox.create(options)).rejects.toThrow("hardware");
+    expect(fake.checkpoint.spawnSandboxWith).not.toHaveBeenCalled();
+  });
+
+  it("uses native fork with no inherited resources or temporary snapshots", async () => {
     const vm = await Sandbox.create(options);
-    const remove = vi.fn();
-    const spawnSandboxWith = vi.fn().mockRejectedValue(new Error("restore failed"));
-    fake.vm.snapshotWith.mockResolvedValueOnce({ snapshot: { remove }, checkpoint: { spawnSandboxWith } });
-    await expect(vm.fork()).rejects.toThrow("restore failed");
-    expect(remove).toHaveBeenCalledOnce();
+    fake.vm.fork.mockResolvedValueOnce(fake.vm).mockRejectedValueOnce(new Error("denied"));
+    await vm.fork();
+    expect(fake.vm.fork).toHaveBeenCalledWith(expect.stringMatching(/^hearth-/));
+    await expect(vm.fork()).rejects.toThrow("denied");
+    expect(fake.vm.snapshotWith).not.toHaveBeenCalled();
     expect(fake.vm.destroy).not.toHaveBeenCalled();
   });
 
-  it("disposes of the child if temporary checkpoint cleanup fails", async () => {
+  it("destroys unverified restores and children without closing the parent", async () => {
     const vm = await Sandbox.create(options);
-    const child = { destroy: vi.fn() };
-    const remove = vi.fn().mockRejectedValue(new Error("busy"));
-    const spawnSandboxWith = vi.fn(configure => {
-      configure(fake.builder);
-      return child;
-    });
-    fake.vm.snapshotWith.mockResolvedValueOnce({ snapshot: { remove }, checkpoint: { spawnSandboxWith } });
-    await expect(vm.fork()).rejects.toThrow("busy");
-    expect(fake.builder.disableNetwork).toHaveBeenCalledTimes(2);
-    expect(fake.builder.cowMemory).toHaveBeenCalledOnce();
-    expect(child.destroy).toHaveBeenCalledWith({ force: true });
+    const child = { config: vi.fn().mockResolvedValue({ kind: "local", spec: {} }), destroy: vi.fn() };
+    fake.vm.fork.mockResolvedValueOnce(child);
+    await expect(vm.fork()).rejects.toThrow("offline");
+    expect(child.destroy).toHaveBeenCalledOnce();
     expect(fake.vm.destroy).not.toHaveBeenCalled();
+    fake.vm.config.mockResolvedValueOnce({ kind: "local", spec: { network: { enabled: true } } });
+    await expect(Sandbox.fromSnapshot("dev", options)).rejects.toThrow("offline");
+    expect(fake.vm.destroy).toHaveBeenCalledOnce();
   });
 
   it("retains the original on failed save and permits retry after failed destroy", async () => {

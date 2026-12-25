@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { ExecHandle, ExecOptionsBuilder, RestoreBuilder, Sandbox as VM } from "microsandbox";
+import type { Checkpoint, ExecHandle, ExecOptionsBuilder, Sandbox as VM } from "microsandbox";
 import type { SpawnHandle } from "../agent/client.js";
 import { ResourceError } from "../errors.js";
 import type { ExecOptions, ExecResult, SnapshotInfo, SpawnOptions } from "../sandbox/types.js";
@@ -25,24 +26,99 @@ function group(name: string): string {
   return "hearth-" + name;
 }
 
+// The group is private to Hearth, versioned with the image, hardware and SDK.
+// Only in-flight work is held in memory. Restarting Hearth reuses the disk cache.
+const preparing = new Map<string, Promise<Checkpoint>>();
+
+async function prepare(key: string, memoryMib: number): Promise<Checkpoint> {
+  const local = await context();
+  const find = async () => (await local.snapshots.list()).find(g => g.name === key);
+  const cached = await find();
+  if (cached) return cached.getCheckpoint("saved");
+
+  const seed = await local.sandboxes.builder("seed-" + randomUUID())
+    .image("ubuntu:24.04").cpus(2).memory(memoryMib).disableNetwork().create();
+  try {
+    await requireOffline(seed);
+    try {
+      const { checkpoint } = await seed.snapshotWith(key, c => c.initialCheckpoint("saved").full());
+      return checkpoint;
+    } catch (error) {
+      // A separate Hearth process may have published the same group first.
+      const { SnapshotAlreadyExistsError } = await import("microsandbox");
+      if (!(error instanceof SnapshotAlreadyExistsError)) throw error;
+      const winner = await find();
+      if (!winner) throw error;
+      return winner.getCheckpoint("saved");
+    }
+  } finally {
+    await seed.destroy({ force: true });
+  }
+}
+
+async function requireOffline(vm: VM): Promise<void> {
+  const config = await vm.config();
+  const network = config.spec.network;
+  if (config.kind !== "local" || !network || typeof network !== "object" ||
+      !("enabled" in network) || network.enabled !== false) {
+    throw new ResourceError("Microsandbox did not confirm an offline local VM");
+  }
+}
+
+async function checkedInstance(vm: VM): Promise<MicrosandboxInstance> {
+  try {
+    await requireOffline(vm);
+    return new Instance(vm);
+  } catch (error) {
+    await vm.destroy({ force: true });
+    throw error;
+  }
+}
+
+async function openOffline(checkpoint: Checkpoint, memoryMib?: number): Promise<MicrosandboxInstance> {
+  // 0.8.7's disableNetwork() on restore records host resource settings that
+  // prevent native fork. Require a full, local, NIC-free hardware manifest
+  // before allowing the SDK to reconstruct the captured device layout.
+  if (checkpoint.referenceKind !== "path" || checkpoint.scope !== "full") {
+    throw new ResourceError("Expected a full local Microsandbox checkpoint");
+  }
+  const state = await checkpoint.state();
+  const path = join(checkpoint.reference, "checkpoint", "checkpoint.json");
+  const manifest = JSON.parse(await readFile(path, "utf8"));
+  if (state.kind !== "checkpoint" || manifest?.checkpoint_id !== state.checkpointId ||
+      !Array.isArray(manifest.resources) || !manifest.resources.length ||
+      !manifest.resources.every((r: { kind?: unknown }) => typeof r?.kind === "string" && r.kind !== "network") ||
+      !Array.isArray(manifest.devices) || !manifest.devices.length ||
+      !manifest.devices.every((d: { device_type?: unknown }) =>
+        Number.isInteger(d?.device_type) && d.device_type !== 1)) { // VIRTIO_ID_NET
+    throw new ResourceError("Expected an offline Microsandbox checkpoint without a network device");
+  }
+  if (memoryMib !== undefined &&
+      (manifest.geometry?.memory_mib !== memoryMib || manifest.geometry?.vcpus !== 2)) {
+    throw new ResourceError("Prepared Microsandbox checkpoint has incompatible hardware");
+  }
+  // Restore the inspected checkpoint identity, never a mutable group head.
+  return checkedInstance(await checkpoint.spawnSandboxWith(b =>
+    b.name("hearth-" + randomUUID()).cowMemory()));
+}
+
 export async function create(memoryMib = 2048): Promise<MicrosandboxInstance> {
   if (!Number.isInteger(memoryMib) || memoryMib < 128 || memoryMib > 32768) {
     throw new ResourceError("memoryMib must be an integer between 128 and 32768");
   }
-  const local = await context();
-  const vm = await local.sandboxes.builder("hearth-" + randomUUID())
-    .image("ubuntu:24.04").cpus(2).memory(memoryMib).disableNetwork().create();
-  return new Instance(vm);
-}
-
-function offlineRestore(builder: RestoreBuilder) {
-  return builder.name("hearth-" + randomUUID()).disableNetwork().cowMemory();
+  const key = `base-v1-msb087-ubuntu2404-${process.platform}-${process.arch}-2-${memoryMib}`;
+  let pending = preparing.get(key);
+  if (!pending) {
+    pending = prepare(key, memoryMib).finally(() => preparing.delete(key));
+    preparing.set(key, pending);
+  }
+  return openOffline(await pending, memoryMib);
 }
 
 export async function restore(name: string): Promise<MicrosandboxInstance> {
-  const selector = group(name) + ":saved";
-  const local = await context();
-  return new Instance(await offlineRestore(local.sandboxes.restore(selector)).restore());
+  const key = group(name);
+  const saved = await (await context()).snapshots.get(key);
+  return openOffline(await saved.getCheckpoint("saved"));
 }
 
 export async function listSnapshots(): Promise<SnapshotInfo[]> {
@@ -112,23 +188,7 @@ class Instance implements MicrosandboxInstance {
   }
 
   async fork(): Promise<MicrosandboxInstance> {
-    // 0.8.7 refuses native fork for disableNetwork() guests. Restore an
-    // explicit checkpoint without inheriting any host resource bindings.
-    const { snapshot, checkpoint } = await this.live.snapshotWith(
-      "branch-" + randomUUID(), capture => capture.initialCheckpoint("saved").full(),
-    );
-    let child: VM | undefined;
-    try {
-      child = await checkpoint.spawnSandboxWith(offlineRestore);
-      return new Instance(child);
-    } finally {
-      try {
-        await snapshot.remove();
-      } catch (error) {
-        await child?.destroy({ force: true });
-        throw error;
-      }
-    }
+    return checkedInstance(await this.live.fork("hearth-" + randomUUID()));
   }
 
   async checkpoint(name: string): Promise<string> {
