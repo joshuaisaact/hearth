@@ -38,6 +38,7 @@ async function check(engine, vm, command, expected) {
 
 async function prepare(engine, name) {
   console.log('Preparing', name)
+  console.log("KVM access", process.getgroups(), (await import("node:fs")).statSync("/dev/kvm").mode.toString(8))
   const vm = await engine.create()
   try {
     await check(engine, vm, 'printf disk >/root/marker && printf ram >/dev/shm/marker && sync', '')

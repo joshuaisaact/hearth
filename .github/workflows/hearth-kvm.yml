@@ -21,6 +21,12 @@ jobs:
       - name: Check virtualization and allow runner user access
         run: |
           ls -l /dev/kvm
+          # Some runner kernels recreate /dev/kvm after the last VM exits.
+          sudo usermod -aG kvm "$(id -un)"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660"' | sudo tee /etc/udev/rules.d/99-hearth-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           python3 -c 'import fcntl,os; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xae00)==12'
           df -hT .
@@ -28,7 +34,7 @@ jobs:
       - name: Compare both runtimes
         shell: bash
         run: |
-          if ! bash benchmark/run.sh 2>&1 | tee "$RUNNER_TEMP/benchmark.log"; then
+          if ! sg kvm -c "bash benchmark/run.sh" 2>&1 | tee "$RUNNER_TEMP/benchmark.log"; then
             grep -E '^firecracker |^microsandbox |^Preparing|panic|SIGABRT|failed to (load|configure)|KVM_|Failed to|p50=' "$RUNNER_TEMP/benchmark.log" | head -8 | cut -c1-600 | sed 's|^|::notice::|' || true
             tail -8 "$RUNNER_TEMP/benchmark.log" | cut -c1-450 | sed 's/^/::error::/'
             exit 1
