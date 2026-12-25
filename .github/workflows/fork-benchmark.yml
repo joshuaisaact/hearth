@@ -1,0 +1,41 @@
+name: Offline fork benchmark
+on:
+  push:
+    branches: [bench/microsandbox-fork]
+    paths: ['benchmark/fork.mjs', '.github/workflows/fork-benchmark.yml']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.3
+      - name: Enable KVM
+        run: |
+          sudo usermod -aG kvm "$(id -un)"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660"' | sudo tee /etc/udev/rules.d/99-hearth-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          sg kvm -c 'test -r /dev/kvm && test -w /dev/kvm'
+      - run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - name: Measure branches through first command
+        shell: bash
+        run: |
+          if ! sg kvm -c 'node benchmark/fork.mjs' 2>&1 | tee "$RUNNER_TEMP/bench.log"; then
+            tail -18 "$RUNNER_TEMP/bench.log" | cut -c1-450 | sed 's/^/::error::/'
+            exit 1
+          fi
+          grep '^RESULT' "$RUNNER_TEMP/bench.log" | sed 's/^/::notice::/'
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: fork-timings
+          path: benchmark/results.json
+          if-no-files-found: ignore
