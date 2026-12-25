@@ -11,10 +11,10 @@ work=$(mktemp -d "$HOME/hb.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/fc"
 git archive ad51c113027e974193ee3c5b5d75b850e81a68bf | tar -x -C "$work/fc"
-pwd; npm -v; npm ci --ignore-scripts --no-audit --no-fund
+npm ci --ignore-scripts --no-audit --no-fund
 cd "$work/fc"
-pwd; npm -v; npm ci --ignore-scripts --no-audit --no-fund
-npm run build
+ln -s "$bench/node_modules" node_modules
+node_modules/.bin/tsc --module nodenext --target es2022 --strict --skipLibCheck --rootDir src --outDir dist src/sandbox/sandbox.ts
 python3 -m pip install --disable-pip-version-check --target "$work/tools" ziglang==0.15.2
 (cd agent && "$work/tools/ziglang/zig" build -j2)
 cd "$work"

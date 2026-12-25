@@ -49,6 +49,7 @@ async function prepare(engine, name) {
 }
 
 async function trial(engine, name, i) {
+  /** @type {Awaited<ReturnType<typeof engine.restore>>} */
   let vm
   try {
     await time(name + '.ready', async () => {
