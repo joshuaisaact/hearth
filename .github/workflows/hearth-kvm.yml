@@ -29,8 +29,8 @@ jobs:
         shell: bash
         run: |
           if ! bash benchmark/run.sh 2>&1 | tee "$RUNNER_TEMP/benchmark.log"; then
-            grep -Ei 'error|failed|preparing|warning|KVM|firecracker|microsandbox|p50=' "$RUNNER_TEMP/benchmark.log" | tail -9 | cut -c1-350 | sed 's|^|::notice::|' || true
-            tail -8 "$RUNNER_TEMP/benchmark.log" | cut -c1-350 | sed 's/^/::error::/'
+            grep -E '^firecracker |^microsandbox |^Preparing|panic|SIGABRT|failed to (load|configure)|KVM_|Failed to|p50=' "$RUNNER_TEMP/benchmark.log" | head -8 | cut -c1-600 | sed 's|^|::notice::|' || true
+            tail -8 "$RUNNER_TEMP/benchmark.log" | cut -c1-450 | sed 's/^/::error::/'
             exit 1
           fi
           grep -E 'p50=' "$RUNNER_TEMP/benchmark.log" | sed 's/^/::notice::/'

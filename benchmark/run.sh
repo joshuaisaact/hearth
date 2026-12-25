@@ -14,6 +14,9 @@ git -C .. archive ad51c113027e974193ee3c5b5d75b850e81a68bf | tar -x -C "$work/fc
 npm ci --ignore-scripts --no-audit --no-fund
 cd "$work/fc"
 ln -s "$bench/node_modules" node_modules
+# Drain console output during boot and observe early vsock rejections on API errors.
+sed -i '/let stderrBuf = "";/a\  proc.stdout?.on("data", data => console.log(data.toString()));' src/{vm/snapshot,sandbox/sandbox}.ts
+sed -i '/const agentConnected = agent.waitForConnection/a\  void agentConnected.catch(() => {});' src/{vm/snapshot,sandbox/sandbox}.ts
 node_modules/.bin/tsc --module nodenext --target es2022 --strict --skipLibCheck --rootDir src --outDir dist src/sandbox/sandbox.ts
 python3 -m pip install --disable-pip-version-check --target "$work/tools" ziglang==0.15.2
 (cd agent && "$work/tools/ziglang/zig" build -j2)
@@ -50,4 +53,7 @@ chmod +x root/sbin/init
 mkfs.ext4 -q -F -d root .hearth/bases/ubuntu-24.04.ext4 512M
 export HOME=$work MSB_HOME=$work/msb
 cd "$bench"
-node compare.mjs
+if ! node compare.mjs; then
+  find "$MSB_HOME" -name 'runtime.log' -exec tail -20 {} \; | cut -c1-400 | sed 's/^/MSB: /'
+  exit 1
+fi
