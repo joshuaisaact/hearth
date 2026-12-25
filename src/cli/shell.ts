@@ -1,3 +1,5 @@
+import { parseShellOptions } from "./shell-options.js";
+import { Sandbox } from "../sandbox/sandbox.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -92,7 +94,21 @@ async function createSandbox(snapshotName?: string): Promise<{ sandbox: SandboxL
 }
 
 export async function shellCommand(args: string[]): Promise<void> {
-  const snapshotName = args[0];
+  const { runtime, snapshotName } = parseShellOptions(args);
+  if (runtime === "microsandbox") {
+    if (resolveConnection().type === "ws") {
+      throw new Error("Microsandbox shells require a local Hearth connection.");
+    }
+    const vm = snapshotName
+      ? await Sandbox.fromSnapshot(snapshotName, { runtime })
+      : await Sandbox.create({ runtime });
+    try {
+      process.exitCode = await vm.attachShell();
+    } finally {
+      await vm.destroy();
+    }
+    return;
+  }
 
   console.log(snapshotName
     ? `Restoring sandbox from snapshot "${snapshotName}"...`

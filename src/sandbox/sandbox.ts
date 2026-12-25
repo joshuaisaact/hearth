@@ -25,6 +25,16 @@ import { waitForFile, errorMessage } from "../util.js";
 import type { SpawnHandle } from "../agent/client.js";
 import { initKsm } from "../vm/ksm.js";
 import type { SnapshotInfo, ExecResult, ExecOptions, SpawnOptions, CreateOptions } from "./types.js";
+import type { LocalSandbox, MicrosandboxInstance, RuntimeOptions } from "../runtime/types.js";
+
+function useMicrosandbox(options?: RuntimeOptions): boolean {
+  switch (options?.runtime) {
+    case undefined:
+    case "flint": return false;
+    case "microsandbox": return true;
+    default: throw new Error("Unknown Hearth runtime. Choose flint or microsandbox.");
+  }
+}
 
 function userSnapshotDir(name: string): string {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
@@ -41,7 +51,8 @@ process.on("exit", () => {
   }
 });
 
-export class Sandbox {
+export class Sandbox implements LocalSandbox {
+  readonly runtime = "flint" as const;
   private process: ChildProcess;
   private api: FlintApi;
   private agent: AgentClient;
@@ -70,8 +81,15 @@ export class Sandbox {
     activeSandboxes.add(this);
   }
 
-  /** Create a sandbox from the base snapshot (fast path, ~135ms). */
-  static async create(opts?: CreateOptions): Promise<Sandbox> {
+  /** Create a local sandbox. Flint restores the base snapshot by default. */
+  static create(opts?: CreateOptions & { runtime?: "flint" }): Promise<Sandbox>;
+  static create(opts: CreateOptions & { runtime: "microsandbox" }): Promise<MicrosandboxInstance>;
+  static create(opts: CreateOptions): Promise<Sandbox | MicrosandboxInstance>;
+  static async create(opts?: CreateOptions): Promise<Sandbox | MicrosandboxInstance> {
+    if (useMicrosandbox(opts)) {
+      const msb = await import("../runtime/microsandbox.js");
+      return msb.create(opts?.memoryMib);
+    }
     initKsm(); // best-effort, idempotent, never throws
     await ensureBaseSnapshot(opts?.memoryMib);
     return Sandbox.restoreFromDir(getSnapshotDir());
@@ -160,12 +178,25 @@ export class Sandbox {
   }
 
   /** Create a sandbox from a named user snapshot. */
-  static async fromSnapshot(name: string): Promise<Sandbox> {
+  static fromSnapshot(name: string, opts?: { runtime?: "flint" }): Promise<Sandbox>;
+  static fromSnapshot(name: string, opts: { runtime: "microsandbox" }): Promise<MicrosandboxInstance>;
+  static fromSnapshot(name: string, opts: RuntimeOptions): Promise<Sandbox | MicrosandboxInstance>;
+  static async fromSnapshot(name: string, opts?: RuntimeOptions): Promise<Sandbox | MicrosandboxInstance> {
+    if (useMicrosandbox(opts)) {
+      const msb = await import("../runtime/microsandbox.js");
+      return msb.restore(name);
+    }
     return Sandbox.restoreFromDir(userSnapshotDir(name));
   }
 
   /** List all available user snapshots (excludes the internal "base" snapshot). */
-  static listSnapshots(): SnapshotInfo[] {
+  static listSnapshots(opts?: { runtime?: "flint" }): SnapshotInfo[];
+  static listSnapshots(opts: { runtime: "microsandbox" }): Promise<SnapshotInfo[]>;
+  static listSnapshots(opts: RuntimeOptions): SnapshotInfo[] | Promise<SnapshotInfo[]>;
+  static listSnapshots(opts?: RuntimeOptions): SnapshotInfo[] | Promise<SnapshotInfo[]> {
+    if (useMicrosandbox(opts)) {
+      return import("../runtime/microsandbox.js").then(msb => msb.listSnapshots());
+    }
     const snapshotsDir = join(getHearthDir(), "snapshots");
     if (!existsSync(snapshotsDir)) return [];
 
@@ -184,7 +215,13 @@ export class Sandbox {
   }
 
   /** Delete a named snapshot. */
-  static deleteSnapshot(name: string): void {
+  static deleteSnapshot(name: string, opts?: { runtime?: "flint" }): void;
+  static deleteSnapshot(name: string, opts: { runtime: "microsandbox" }): Promise<void>;
+  static deleteSnapshot(name: string, opts: RuntimeOptions): void | Promise<void>;
+  static deleteSnapshot(name: string, opts?: RuntimeOptions): void | Promise<void> {
+    if (useMicrosandbox(opts)) {
+      return import("../runtime/microsandbox.js").then(msb => msb.deleteSnapshot(name));
+    }
     if (name === "base") throw new Error("Cannot delete the base snapshot");
     rmSync(userSnapshotDir(name), { recursive: true, force: true });
   }

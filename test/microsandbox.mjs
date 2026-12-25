@@ -1,0 +1,84 @@
+// Opt in explicitly. Exercises the built SDK on a real virtualization host.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Sandbox } from "../dist/index.js";
+
+const options = { runtime: "microsandbox" };
+const name = "test-" + randomUUID();
+const dir = await mkdtemp(join(tmpdir(), "hearth-"));
+const instances = new Set();
+let saved = false;
+async function track(promise) {
+  const vm = await promise;
+  instances.add(vm);
+  return vm;
+}
+async function offline(vm) {
+  const result = await vm.exec("ls /sys/class/net");
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout.trim(), "lo");
+}
+
+try {
+  const source = await track(Sandbox.create({ ...options, memoryMib: 512 }));
+  assert.equal(source.runtime, "microsandbox");
+  await offline(source);
+  assert.deepEqual(await source.exec('printf "%s:%s" "$PWD" "$VALUE"; printf err >&2; exit 7', {
+    cwd: "/tmp", env: { VALUE: "hello world" }, timeout: 5000,
+  }), { stdout: "/tmp:hello world", stderr: "err", exitCode: 7 });
+
+  const bytes = Buffer.from([0, 255, 42, 0]);
+  await writeFile(join(dir, "in"), bytes);
+  await source.uploadFile(join(dir, "in"), "/tmp/blob");
+  await source.downloadFile("/tmp/blob", join(dir, "out"));
+  assert.deepEqual(await readFile(join(dir, "out")), bytes);
+  console.log("PASS offline, command options and file transfer");
+
+  const shell = source.spawn('read line; printf "answer=%s" "$line"', { interactive: true });
+  let output = "";
+  shell.stdout.on("data", chunk => { output += chunk; });
+  shell.resize(90, 27);
+  shell.stdin.write("hello\n");
+  assert.equal((await shell.wait()).exitCode, 0);
+  assert.match(output, /answer=hello/);
+  console.log("PASS interactive terminal");
+
+  await source.writeFile("/root/state", "disk");
+  await source.writeFile("/dev/shm/state", "ram");
+  await source.checkpoint(name);
+  saved = true;
+  await assert.rejects(source.checkpoint(name));
+  await source.writeFile("/root/state", "parent");
+  await source.writeFile("/dev/shm/state", "current");
+  assert.ok((await Sandbox.listSnapshots(options)).some(s => s.id === name && s.createdAt));
+  const restored = await track(Sandbox.fromSnapshot(name, options));
+  await offline(restored);
+  assert.equal(await restored.readFile("/root/state"), "disk");
+  assert.equal(await restored.readFile("/dev/shm/state"), "ram");
+  await restored.destroy();
+  console.log("PASS full snapshot, duplicate refusal, CoW restore");
+
+  // Keep siblings alive concurrently. The runtime serializes capture on one source.
+  const before = await availableKiB();
+  const a = await track(source.fork());
+  const b = await track(source.fork());
+  await Promise.all([offline(a), offline(b)]);
+  assert.equal(await a.readFile("/dev/shm/state"), "current");
+  await Promise.all([a.writeFile("/root/state", "a"), b.writeFile("/root/state", "b")]);
+  assert.deepEqual(await Promise.all([source, a, b].map(vm => vm.readFile("/root/state"))),
+    ["parent", "a", "b"]);
+  console.log("PASS sibling forks, host MemAvailable delta KiB (includes host noise)", before - await availableKiB());
+} finally {
+  for (const vm of [...instances].reverse()) await vm.destroy();
+  if (saved) await Sandbox.deleteSnapshot(name, options);
+  await rm(dir, { recursive: true, force: true });
+}
+assert.ok(!(await Sandbox.listSnapshots(options)).some(s => s.id === name));
+console.log("PASS cleanup");
+
+async function availableKiB() {
+  return Number(/^MemAvailable:\s+(\d+)/m.exec(await readFile("/proc/meminfo", "utf8"))[1]);
+}

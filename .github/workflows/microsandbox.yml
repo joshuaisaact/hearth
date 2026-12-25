@@ -1,0 +1,41 @@
+name: Microsandbox KVM
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/runtime/**'
+      - 'src/cli/shell*.ts'
+      - 'src/sandbox/**'
+      - 'test/microsandbox.mjs'
+      - '.github/workflows/microsandbox.yml'
+      - 'package*.json'
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.3
+      - name: Enable KVM for the runner user
+        run: |
+          sudo usermod -aG kvm "$(id -un)"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0660"' | sudo tee /etc/udev/rules.d/99-hearth-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          sg kvm -c 'test -r /dev/kvm && test -w /dev/kvm'
+      - name: Build and exercise local microVMs
+        shell: bash
+        run: |
+          if ! (npm ci --ignore-scripts --no-audit --no-fund && npm run build && npx vitest run src/runtime && sg kvm -c 'node test/microsandbox.mjs') 2>&1 | tee "$RUNNER_TEMP/test.log"; then
+            grep -E 'error|Error|PASS|actual|expected' "$RUNNER_TEMP/test.log" | head -9 | cut -c1-400 | sed 's/^/::error::/' || true
+            tail -9 "$RUNNER_TEMP/test.log" | cut -c1-400 | sed 's/^/::notice::/'
+            exit 1
+          fi
+          grep '^PASS' "$RUNNER_TEMP/test.log" | sed 's/^/::notice::/'
