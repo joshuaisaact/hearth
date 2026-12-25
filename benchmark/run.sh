@@ -15,7 +15,7 @@ npm ci --ignore-scripts --no-audit --no-fund
 cd "$work/fc"
 npm ci --no-audit --no-fund
 npm run build
-python3 -m pip install --target "$work/tools" ziglang==0.15.2
+python3 -m pip install --disable-pip-version-check --target "$work/tools" ziglang==0.15.2
 (cd agent && "$work/tools/ziglang/zig" build -j2)
 cd "$work"
 mkdir -p .hearth/{bin,bases} root
