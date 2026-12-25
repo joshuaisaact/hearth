@@ -24,8 +24,7 @@ echo '00cadf7f21e709e939dc0c8d16e2d2ce7b975a62bec6c50f74b421cc8ab3cab4  fc.tgz' 
 tar xzf fc.tgz
 install release-v1.15.0-x86_64/firecracker-v1.15.0-x86_64 .hearth/bin/firecracker
 bucket=https://s3.amazonaws.com/spec.ccfc.min
-kernel=$(curl -fsSL --retry 3 "$bucket/?prefix=firecracker-ci/v1.15/x86_64/vmlinux-&list-type=2" |
-  grep -oE 'firecracker-ci/v1\.15/x86_64/vmlinux-[0-9.]+' | sort -V | tail -1)
+kernel=firecracker-ci/v1.15/x86_64/vmlinux-6.1.155
 echo "$kernel"
 curl -fsSL --retry 3 "$bucket/$kernel" -o .hearth/bases/vmlinux
 sha256sum .hearth/bases/vmlinux

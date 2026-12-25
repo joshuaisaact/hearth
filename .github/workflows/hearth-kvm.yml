@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           if ! bash benchmark/run.sh 2>&1 | tee "$RUNNER_TEMP/benchmark.log"; then
-            grep -Ei 'error|failed|preparing|warning|KVM' "$RUNNER_TEMP/benchmark.log" | head -8 | cut -c1-350 | sed 's|^|::notice::|' || true
+            grep -Ei 'error|failed|preparing|warning|KVM|firecracker|microsandbox|p50=' "$RUNNER_TEMP/benchmark.log" | tail -9 | cut -c1-350 | sed 's|^|::notice::|' || true
             tail -8 "$RUNNER_TEMP/benchmark.log" | cut -c1-350 | sed 's/^/::error::/'
             exit 1
           fi
