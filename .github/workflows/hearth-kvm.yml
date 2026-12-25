@@ -17,7 +17,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 24.22.3
       - name: Check virtualization and allow runner user access
         run: |
           ls -l /dev/kvm
@@ -29,7 +29,8 @@ jobs:
         shell: bash
         run: |
           if ! bash benchmark/run.sh 2>&1 | tee "$RUNNER_TEMP/benchmark.log"; then
-            tail -25 "$RUNNER_TEMP/benchmark.log" | cut -c1-350 | sed 's/^/::error::/'
+            head -8 "$RUNNER_TEMP/benchmark.log" | cut -c1-350 | sed 's|^|::notice::|'
+            tail -8 "$RUNNER_TEMP/benchmark.log" | cut -c1-350 | sed 's/^/::error::/'
             exit 1
           fi
           grep -E 'p50=' "$RUNNER_TEMP/benchmark.log" | sed 's/^/::notice::/'

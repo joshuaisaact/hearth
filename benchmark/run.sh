@@ -11,9 +11,9 @@ work=$(mktemp -d "$HOME/hb.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/fc"
 git archive ad51c113027e974193ee3c5b5d75b850e81a68bf | tar -x -C "$work/fc"
-npm ci --ignore-scripts --no-audit --no-fund
+pwd; npm -v; npm ci --ignore-scripts --no-audit --no-fund
 cd "$work/fc"
-npm ci --no-audit --no-fund
+pwd; npm -v; npm ci --ignore-scripts --no-audit --no-fund
 npm run build
 python3 -m pip install --disable-pip-version-check --target "$work/tools" ziglang==0.15.2
 (cd agent && "$work/tools/ziglang/zig" build -j2)
