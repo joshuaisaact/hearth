@@ -33,7 +33,88 @@ Cloud sandboxes (E2B, Daytona, Modal) add latency, cost, and a dependency on som
 3. **`exec()`**: Sends a command to the Zig guest agent over virtio-vsock. Agent forks `/bin/sh -c <cmd>`, captures stdout/stderr, returns base64-encoded result. ~2ms round-trip.
 4. **`destroy()`**: Kills the Flint process, deletes the run directory. Process exit handler catches orphans.
 
-## Requirements
+## Experimental Microsandbox runtime
+
+The default is Flint. To try a local, offline Ubuntu 24.04 guest with the
+[Microsandbox](https://github.com/microsandbox/microsandbox) SDK, use Node.js
+22+ on a supported virtualization host (Linux requires access to `/dev/kvm`).
+Install the optional peer with `npm install microsandbox@0.8.7`. A checkout already
+includes it after `npm ci` and `npm run build`.
+
+```bash
+# From this checkout
+npm ci
+npm run build
+node dist/cli/hearth.js shell --runtime microsandbox
+```
+
+This path skips Flint setup, Docker and the Hearth daemon. On first use the
+host downloads Ubuntu, boots a guest with networking disabled and saves a
+clean base checkpoint. Each session restores a private copy. Exiting the CLI
+shell destroys that session. The guest has no network adapter or shared
+project folder.
+
+Hearth stores one base per memory size (default 2048 MiB), platform, architecture
+and base version under `~/.hearth/msb`. Allow disk space for each size you use.
+These bases persist across restarts and stay separate from the user snapshot
+list. To save your own setup, use a named checkpoint from the SDK.
+
+```typescript
+import { Sandbox } from "hearth";
+
+const options = { runtime: "microsandbox" } as const;
+const source = await Sandbox.create(options);
+try {
+  await source.writeFile("/root/message", "original");
+  await source.checkpoint("ready");
+  const child = await source.fork();
+  try {
+    await child.writeFile("/root/message", "private");
+    console.log(await source.readFile("/root/message")); // original
+  } finally {
+    await child.destroy();
+  }
+} finally {
+  await source.destroy();
+}
+
+const restored = await Sandbox.fromSnapshot("ready", options);
+try {
+  console.log(await restored.exec("cat /root/message"));
+} finally {
+  await restored.destroy();
+}
+```
+
+- Reopen with `node dist/cli/hearth.js shell ready --runtime microsandbox`. Use
+  `await Sandbox.listSnapshots(options)` and
+  `await Sandbox.deleteSnapshot("ready", options)` to manage saved checkpoints.
+  Names accept 1–100 letters, digits, underscores or hyphens. Choose a fresh
+  name for each capture. `checkpoint` keeps the source alive. `snapshot`
+  destroys it after successful capture. If shutdown fails after the save,
+  `SnapshotCleanupError.snapshotName` identifies the saved checkpoint. Retry
+  `destroy()` on the source. For names starting with `--`, use a separator
+  as in `hearth shell --runtime microsandbox -- --dev`.
+- Full snapshots include guest memory and disk. Keep `~/.hearth/msb` private.
+  Flint snapshots and Hearthfiles use a different store. Reconnect streams
+  after restoring. Finish interactive commands before checkpointing or forking.
+- `fork()` uses Microsandbox's native fork to branch the live VM, including
+  changes since the last save. It works on restored sessions and on children.
+  No temporary named checkpoint is created. Use `Sandbox.fromSnapshot()` for
+  repeated starts from a fixed saved state.
+- Hearth checks the checkpoint's captured devices before restoring and checks
+  the runtime's network configuration before returning a VM. An incompatible
+  snapshot or refused native fork raises an error. Only restore trusted local
+  snapshots. The device check depends on the Microsandbox 0.8.7 file format.
+- Use `uploadFile(host, guest)` and `downloadFile(guest, host)` for individual
+  files. Streaming `spawn` supports stdin, resize and terminal output. Directory
+  transfers, network opt-in, port forwarding, remote connections, Claude and
+  daemon checkpoint commands remain Flint-only.
+
+Run `npm run build && node test/microsandbox.mjs` on a Linux KVM host for the
+integration checks. This creates temporary VMs and pulls the Ubuntu image.
+
+## Flint requirements
 
 - Node.js 20+
 - Docker (for building the rootfs)

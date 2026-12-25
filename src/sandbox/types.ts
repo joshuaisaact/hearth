@@ -1,3 +1,5 @@
+import type { RuntimeOptions } from "../runtime/types.js";
+
 export interface SnapshotInfo {
   id: string;
   createdAt: string;
@@ -23,7 +25,12 @@ export interface SpawnOptions extends CommandOptions {
   rows?: number;
 }
 
-export interface CreateOptions {
-  /** Guest memory in MiB. Only applies when creating a new base snapshot. Default: 2048. */
+export interface RuntimeCreateOptions extends RuntimeOptions {
+  /** Guest memory in MiB. Flint only applies this when building the base snapshot. Default: 2048. */
   memoryMib?: number;
+}
+
+/** Existing callers using CreateOptions always receive a Flint Sandbox. */
+export interface CreateOptions extends RuntimeCreateOptions {
+  runtime?: "flint";
 }

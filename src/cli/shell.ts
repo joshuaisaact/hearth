@@ -1,3 +1,5 @@
+import { parseShellOptions } from "./shell-options.js";
+import { Sandbox } from "../sandbox/sandbox.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -92,7 +94,33 @@ async function createSandbox(snapshotName?: string): Promise<{ sandbox: SandboxL
 }
 
 export async function shellCommand(args: string[]): Promise<void> {
-  const snapshotName = args[0];
+  const { runtime, snapshotName } = parseShellOptions(args);
+  if (runtime === "microsandbox") {
+    if (resolveConnection().type === "ws") {
+      throw new Error("Microsandbox shells require a local Hearth connection.");
+    }
+    const vm = snapshotName
+      ? await Sandbox.fromSnapshot(snapshotName, { runtime })
+      : await Sandbox.create({ runtime });
+    // Process-directed signals can arrive while the native terminal is attached.
+    let stop!: (code: number) => void;
+    const stopped = new Promise<number>(resolve => { stop = resolve; });
+    const interrupt = () => stop(130);
+    const terminate = () => stop(143);
+    process.on("SIGINT", interrupt);
+    process.on("SIGTERM", terminate);
+    try {
+      process.exitCode = await Promise.race([stopped, vm.attachShell()]);
+    } finally {
+      try {
+        await vm.destroy();
+      } finally {
+        process.off("SIGINT", interrupt);
+        process.off("SIGTERM", terminate);
+      }
+    }
+    return;
+  }
 
   console.log(snapshotName
     ? `Restoring sandbox from snapshot "${snapshotName}"...`

@@ -38,11 +38,20 @@
   "devDependencies": {
     "@types/node": "^25.5.0",
     "@types/ws": "^8.18.1",
+    "microsandbox": "0.8.7",
     "typescript": "^5.7.0",
     "vitest": "^4.1.0"
   },
   "dependencies": {
     "smol-toml": "^1.6.0",
     "ws": "^8.19.0"
+  },
+  "peerDependencies": {
+    "microsandbox": "0.8.7"
+  },
+  "peerDependenciesMeta": {
+    "microsandbox": {
+      "optional": true
+    }
   }
 }

@@ -39,7 +39,7 @@ const commands: Record<string, Command> = {
     },
   },
   shell: {
-    description: "Start an interactive shell in a sandbox",
+    description: "Start an interactive shell [snapshot] [--runtime flint|microsandbox]",
     run: async (args) => {
       const { shellCommand } = await import("./shell.js");
       await shellCommand(args);
