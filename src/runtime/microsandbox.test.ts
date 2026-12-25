@@ -82,6 +82,15 @@ describe("runtime selection", () => {
     expect(parseShellOptions(["--runtime", "microsandbox"]).runtime).toBe("microsandbox");
   });
 
+  it("allows flag-like snapshot names only after the separator", () => {
+    expect(parseShellOptions(["--", "--dev"])).toEqual({ runtime: "flint", snapshotName: "--dev" });
+    expect(parseShellOptions(["--runtime=microsandbox", "--", "--runtime"])).toEqual({
+      runtime: "microsandbox", snapshotName: "--runtime",
+    });
+    expect(() => parseShellOptions(["--dev"])).toThrow("Usage");
+    expect(() => parseShellOptions(["--", "one", "two"])).toThrow("Usage");
+  });
+
   it("rejects malformed flags and unsupported SDK runtimes", async () => {
     for (const args of [["--runtime"], ["--runtime=nope"], ["--runtime=flint", "--runtime=flint"], ["a", "b"]]) {
       expect(() => parseShellOptions(args)).toThrow();
@@ -211,6 +220,40 @@ describe.skipIf(Number(process.versions.node.split(".")[0]) < 22)("Microsandbox 
     expect(fake.vm.destroy).toHaveBeenCalledTimes(2);
   });
 
+  it("reports a saved checkpoint separately from failed shutdown", async () => {
+    const vm = await Sandbox.create(options);
+    const cause = new Error("busy");
+    fake.vm.destroy.mockRejectedValueOnce(cause);
+    await expect(vm.snapshot("ready")).rejects.toMatchObject({
+      name: "SnapshotCleanupError", snapshotName: "ready", cause,
+    });
+    await vm.destroy();
+    expect(fake.vm.snapshotWith).toHaveBeenCalledOnce();
+    expect(fake.vm.destroy).toHaveBeenCalledTimes(2);
+  });
+
+  it("resizes during a blocked write and surfaces its failure after exit", async () => {
+    let exit!: () => void;
+    const exited = new Promise<void>(resolve => { exit = resolve; });
+    let failWrite!: (error: Error) => void;
+    const write = vi.fn(() => new Promise<void>((_, reject) => { failWrite = reject; }));
+    const resize = vi.fn();
+    const wait = vi.fn(async () => ({ code: 0 }));
+    fake.vm.execStreamWith.mockResolvedValueOnce({
+      resize, wait, takeStdin: async () => ({ write }), kill: vi.fn(),
+      async *[Symbol.asyncIterator]() { await exited; },
+    });
+    const handle = (await Sandbox.create(options)).spawn("sleep 1", { interactive: true });
+    handle.stdin.write("data");
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    handle.resize(100, 30);
+    await vi.waitFor(() => expect(resize).toHaveBeenCalledWith(30, 100));
+    exit();
+    await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+    failWrite(new Error("stdin closed"));
+    await expect(handle.wait()).rejects.toThrow("stdin closed");
+  });
+
   it("streams split UTF-8 and queues stdin and resize before process startup", async () => {
     let finish!: () => void;
     const eof = new Promise<void>(resolve => { finish = resolve; });
@@ -246,6 +289,30 @@ describe.skipIf(Number(process.versions.node.split(".")[0]) < 22)("Microsandbox 
       await expect(shellCommand(["--runtime", "microsandbox"])).rejects.toThrow("local");
       expect(fake.sandboxes.builder).not.toHaveBeenCalled();
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("destroys the VM on SIGTERM even if attach never settles", async () => {
+    vi.stubEnv("HEARTH_HOST", "");
+    const previousExit = process.exitCode;
+    const original = process.listeners("SIGTERM");
+    const interrupts = process.listeners("SIGINT");
+    try {
+      fake.vm.attach.mockReturnValueOnce(new Promise(() => {}));
+      const shell = shellCommand(["--runtime", "microsandbox"]);
+      await vi.waitFor(() => expect(fake.vm.attach).toHaveBeenCalledOnce());
+      // Invoke only the shell's handler, leaving the test runner's signals alone.
+      const terminate = process.listeners("SIGTERM").find(fn => !original.includes(fn));
+      expect(terminate).toBeDefined();
+      terminate!("SIGTERM");
+      await shell;
+      expect(fake.vm.destroy).toHaveBeenCalledOnce();
+      expect(process.exitCode).toBe(143);
+      expect(process.listeners("SIGTERM")).toEqual(original);
+      expect(process.listeners("SIGINT")).toEqual(interrupts);
+    } finally {
+      process.exitCode = previousExit;
       vi.unstubAllEnvs();
     }
   });

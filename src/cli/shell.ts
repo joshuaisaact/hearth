@@ -102,10 +102,22 @@ export async function shellCommand(args: string[]): Promise<void> {
     const vm = snapshotName
       ? await Sandbox.fromSnapshot(snapshotName, { runtime })
       : await Sandbox.create({ runtime });
+    // Process-directed signals can arrive while the native terminal is attached.
+    let stop!: (code: number) => void;
+    const stopped = new Promise<number>(resolve => { stop = resolve; });
+    const interrupt = () => stop(130);
+    const terminate = () => stop(143);
+    process.on("SIGINT", interrupt);
+    process.on("SIGTERM", terminate);
     try {
-      process.exitCode = await vm.attachShell();
+      process.exitCode = await Promise.race([stopped, vm.attachShell()]);
     } finally {
-      await vm.destroy();
+      try {
+        await vm.destroy();
+      } finally {
+        process.off("SIGINT", interrupt);
+        process.off("SIGTERM", terminate);
+      }
     }
     return;
   }

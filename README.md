@@ -91,7 +91,10 @@ try {
   `await Sandbox.deleteSnapshot("ready", options)` to manage saved checkpoints.
   Names accept 1–100 letters, digits, underscores or hyphens. Choose a fresh
   name for each capture. `checkpoint` keeps the source alive. `snapshot`
-  destroys it after successful capture.
+  destroys it after successful capture. If shutdown fails after the save,
+  `SnapshotCleanupError.snapshotName` identifies the saved checkpoint. Retry
+  `destroy()` on the source. For names starting with `--`, use a separator
+  as in `hearth shell --runtime microsandbox -- --dev`.
 - Full snapshots include guest memory and disk. Keep `~/.hearth/msb` private.
   Flint snapshots and Hearthfiles use a different store. Reconnect streams
   after restoring. Finish interactive commands before checkpointing or forking.

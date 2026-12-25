@@ -44,6 +44,7 @@ async function offline(vm) {
   assert.doesNotMatch(result.stderr, /^\S+\s+00000000\s/m);
 }
 
+const failures = [];
 try {
   const start = performance.now();
   const source = await track(Sandbox.create({ ...options, memoryMib: 512 }));
@@ -139,12 +140,15 @@ try {
   const legacyName = name + "-legacy";
   const legacy = await local.sandboxes.builder("old-" + randomUUID())
     .image("ubuntu:24.04").cpus(2).memory(512).disableNetwork().create();
+  const legacyCleanup = { destroy: () => legacy.destroy({ force: true }) };
+  instances.add(legacyCleanup);
   try {
     await legacy.fs().write("/root/legacy", "old format");
     await legacy.snapshotWith("hearth-" + legacyName, c => c.initialCheckpoint("saved").full());
     saved.push(legacyName);
   } finally {
-    await legacy.destroy({ force: true });
+    await legacyCleanup.destroy();
+    instances.delete(legacyCleanup);
   }
   const prior = await track(Sandbox.fromSnapshot(legacyName, options));
   const derived = await track(prior.fork());
@@ -162,12 +166,28 @@ try {
   const standardChild = await track(standard.fork());
   await offline(standardChild);
   console.log("PASS distinct 512 MiB and default 2 GiB bases and offline default fork");
+} catch (error) {
+  failures.push(error);
 } finally {
-  for (const vm of [...instances].reverse()) await vm.destroy();
-  for (const id of saved.reverse()) await Sandbox.deleteSnapshot(id, options);
-  assert.deepEqual(await Sandbox.listSnapshots(options), []);
-  await rm(dir, { recursive: true, force: true });
+  let stopped = true;
+  for (const vm of [...instances].reverse()) {
+    try { await vm.destroy(); }
+    catch (error) { stopped = false; failures.push(error); }
+  }
+  for (const id of saved.reverse()) {
+    try { await Sandbox.deleteSnapshot(id, options); }
+    catch (error) { failures.push(error); }
+  }
+  try { assert.deepEqual(await Sandbox.listSnapshots(options), []); }
+  catch (error) { failures.push(error); }
+  if (stopped) {
+    try { await rm(dir, { recursive: true, force: true }); }
+    catch (error) { failures.push(error); }
+  } else {
+    console.error("Retained temporary store after failed shutdown", dir);
+  }
 }
+if (failures.length) throw new AggregateError(failures, "Microsandbox test or cleanup failed");
 console.log("PASS cleanup");
 
 async function availableKiB() {

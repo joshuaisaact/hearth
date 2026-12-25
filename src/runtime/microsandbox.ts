@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Checkpoint, ExecHandle, ExecOptionsBuilder, Sandbox as VM } from "microsandbox";
 import type { SpawnHandle } from "../agent/client.js";
-import { ResourceError } from "../errors.js";
+import { ResourceError, SnapshotCleanupError } from "../errors.js";
 import type { ExecOptions, ExecResult, SnapshotInfo, SpawnOptions } from "../sandbox/types.js";
 import type { MicrosandboxInstance } from "./types.js";
 
@@ -198,7 +198,11 @@ class Instance implements MicrosandboxInstance {
 
   async snapshot(name: string): Promise<string> {
     await this.checkpoint(name);
-    await this.destroy();
+    try {
+      await this.destroy();
+    } catch (cause) {
+      throw new SnapshotCleanupError(name, cause);
+    }
     return name;
   }
 
@@ -230,16 +234,17 @@ function stream(open: Promise<ExecHandle>, options: SpawnOptions): SpawnHandle {
       throw error;
     }
   });
-  let input = Promise.resolve();
+  // A write can wait for guest stdin capacity. Keep PTY control independent.
+  const queues = { input: Promise.resolve(), resize: Promise.resolve() };
   let inputError: unknown;
   let finished = false;
-  const enqueue = (fn: (session: Awaited<typeof ready>) => Promise<void>) => {
+  const enqueue = (queue: keyof typeof queues, fn: (session: Awaited<typeof ready>) => Promise<void>) => {
     if (finished) return;
-    input = input.then(async () => {
+    queues[queue] = queues[queue].then(async () => {
       if (!finished && !inputError) await fn(await ready);
     }).catch(error => {
       inputError ??= error;
-      void open.then(h => h.kill()).catch(() => {});
+      if (!finished) void open.then(h => h.kill()).catch(() => {});
     });
   };
   const completion = ready.then(async ({ handle }) => {
@@ -255,6 +260,10 @@ function stream(open: Promise<ExecHandle>, options: SpawnOptions): SpawnHandle {
       if (rest) channel.emit("data", rest);
     }
     const status = await handle.wait();
+    // The SDK releases blocked stdin writers on exit. Collect their failures
+    // even when the JS write promise settles just after the exit event.
+    finished = true;
+    await Promise.all([queues.input, queues.resize]);
     if (inputError) throw inputError;
     return { exitCode: status.code };
   }).finally(() => { finished = true; });
@@ -263,10 +272,10 @@ function stream(open: Promise<ExecHandle>, options: SpawnOptions): SpawnHandle {
   return {
     stdout, stderr,
     stdin: {
-      write: data => enqueue(async ({ sink }) => { await sink.write(data); }),
-      close: () => enqueue(async ({ sink }) => { await sink.close(); }),
+      write: data => enqueue("input", async ({ sink }) => { await sink.write(data); }),
+      close: () => enqueue("input", async ({ sink }) => { await sink.close(); }),
     },
-    resize: (cols, rows) => enqueue(({ handle }) => handle.resize(rows, cols)),
+    resize: (cols, rows) => enqueue("resize", ({ handle }) => handle.resize(rows, cols)),
     kill: () => { void open.then(h => h.kill()).catch(() => {}); },
     keepalive() {}, // Native sessions do not use Hearth's vsock heartbeat.
     wait: () => completion,

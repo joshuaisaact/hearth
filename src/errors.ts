@@ -40,6 +40,14 @@ export class ResourceError extends HearthError {
   }
 }
 
+/** The checkpoint is durable. Only the original VM's shutdown needs retrying. */
+export class SnapshotCleanupError extends ResourceError {
+  constructor(readonly snapshotName: string, cause: unknown) {
+    super(`Snapshot "${snapshotName}" was saved, but shutdown failed. Retry destroy() on the source VM.`, { cause });
+    this.name = "SnapshotCleanupError";
+  }
+}
+
 export function isNodeError(err: unknown): err is NodeJS.ErrnoException {
   return err instanceof Error && "code" in err;
 }
