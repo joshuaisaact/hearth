@@ -13,3 +13,16 @@ The Actions job uses one Ubuntu runner for both engines. The workflow mounts an 
 - Exec time covers five sequential shell commands per measured VM. Percentiles use nearest ranks. Failed runs are diagnostic only. No throughput, parallel density, full agent reattachment or security claims follow from this test.
 
 Shared runners vary. Repeat on the target machine before making a runtime decision.
+
+## Recorded GitHub Actions runs
+
+Both jobs passed all guest assertions. Times are milliseconds. Each pair gives median / p95. Checkpoint is one observation per backend per job.
+
+| Storage and run | Backend | Restore through first command | Shell command | Checkpoint |
+| --- | --- | ---: | ---: | ---: |
+| [Runner default](https://github.com/joshuaisaact/hearth/actions/runs/51842059157) | Microsandbox | 126.17 / 137.38 | 4.77 / 23.77 | 1098.52 |
+| Runner default | Hearth Firecracker | 11623.31 / 11963.88 | 1.90 / 2.38 | 11885.55 |
+| [XFS loopback](https://github.com/joshuaisaact/hearth/actions/runs/51842809130) | Microsandbox | 182.19 / 191.55 | 5.94 / 24.41 | 1292.21 |
+| XFS loopback | Hearth Firecracker | 200.09 / 205.15 | 2.53 / 3.85 | 5629.07 |
+
+The two jobs used separate hosted runners. XFS passed an explicit reflink check. The first job did not test reflink support. The large change is consistent with the cost of copying memory and disk images in Hearth's file path, but the jobs do not isolate filesystem effects from host differences. The archived Firecracker code in the temporary build also drains guest console output and observes pending connection rejections to support diagnostics.
