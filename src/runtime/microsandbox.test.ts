@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import type { CreateOptions, MicrosandboxInstance, Runtime } from "../index.js";
 import { Sandbox } from "../sandbox/sandbox.js";
 import { parseShellOptions } from "../cli/shell-options.js";
 import { shellCommand } from "../cli/shell.js";
@@ -56,6 +57,19 @@ beforeEach(async () => {
 });
 
 describe("runtime selection", () => {
+  it("keeps typed and optional Flint options compatible with the SDK", () => {
+    const opts: CreateOptions = { memoryMib: 512 };
+    const typed = () => Sandbox.create(opts);
+    const optional = (options?: CreateOptions) => Sandbox.create(options);
+    const explicit = () => Sandbox.create({ runtime: "microsandbox" });
+    const dynamic = (runtime: Runtime) => Sandbox.create({ runtime });
+
+    expectTypeOf(typed).returns.toEqualTypeOf<Promise<Sandbox>>();
+    expectTypeOf(optional).returns.toEqualTypeOf<Promise<Sandbox>>();
+    expectTypeOf(explicit).returns.toEqualTypeOf<Promise<MicrosandboxInstance>>();
+    expectTypeOf(dynamic).returns.toEqualTypeOf<Promise<Sandbox | MicrosandboxInstance>>();
+  });
+
   it("defaults to Flint with synchronous snapshot listing", () => {
     expect(parseShellOptions(["dev"])).toEqual({ runtime: "flint", snapshotName: "dev" });
     expect(Array.isArray(Sandbox.listSnapshots())).toBe(true);

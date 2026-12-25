@@ -24,7 +24,7 @@ import { VmBootError, TimeoutError } from "../errors.js";
 import { waitForFile, errorMessage } from "../util.js";
 import type { SpawnHandle } from "../agent/client.js";
 import { initKsm } from "../vm/ksm.js";
-import type { SnapshotInfo, ExecResult, ExecOptions, SpawnOptions, CreateOptions } from "./types.js";
+import type { SnapshotInfo, ExecResult, ExecOptions, SpawnOptions, CreateOptions, RuntimeCreateOptions } from "./types.js";
 import type { LocalSandbox, MicrosandboxInstance, RuntimeOptions } from "../runtime/types.js";
 
 function useMicrosandbox(options?: RuntimeOptions): boolean {
@@ -82,10 +82,10 @@ export class Sandbox implements LocalSandbox {
   }
 
   /** Create a local sandbox. Flint restores the base snapshot by default. */
-  static create(opts?: CreateOptions & { runtime?: "flint" }): Promise<Sandbox>;
-  static create(opts: CreateOptions & { runtime: "microsandbox" }): Promise<MicrosandboxInstance>;
-  static create(opts: CreateOptions): Promise<Sandbox | MicrosandboxInstance>;
-  static async create(opts?: CreateOptions): Promise<Sandbox | MicrosandboxInstance> {
+  static create(opts?: CreateOptions): Promise<Sandbox>;
+  static create(opts: RuntimeCreateOptions & { runtime: "microsandbox" }): Promise<MicrosandboxInstance>;
+  static create(opts?: RuntimeCreateOptions): Promise<Sandbox | MicrosandboxInstance>;
+  static async create(opts?: RuntimeCreateOptions): Promise<Sandbox | MicrosandboxInstance> {
     if (useMicrosandbox(opts)) {
       const msb = await import("../runtime/microsandbox.js");
       return msb.create(opts?.memoryMib);
