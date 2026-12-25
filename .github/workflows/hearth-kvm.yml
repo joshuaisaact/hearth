@@ -31,6 +31,18 @@ jobs:
           python3 -c 'import fcntl,os; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xae00)==12'
           df -hT .
           lscpu | head -18
+      - name: Prepare a private reflink-capable filesystem
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xfsprogs
+          truncate -s 14G "$RUNNER_TEMP/bench.xfs"
+          mkfs.xfs -m reflink=1 "$RUNNER_TEMP/bench.xfs"
+          mkdir "$HOME/bench-xfs"
+          sudo mount -o loop "$RUNNER_TEMP/bench.xfs" "$HOME/bench-xfs"
+          sudo chown "$(id -u):$(id -g)" "$HOME/bench-xfs"
+          echo test > "$HOME/bench-xfs/test"
+          cp --reflink=always "$HOME/bench-xfs/test" "$HOME/bench-xfs/clone"
+          echo "HEARTH_BENCH_ROOT=$HOME/bench-xfs" >> "$GITHUB_ENV"
       - name: Compare both runtimes
         shell: bash
         run: |

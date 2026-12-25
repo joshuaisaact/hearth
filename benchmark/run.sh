@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
   exit 1
 }
 bench=$PWD
-work=$(mktemp -d "$HOME/hb.XXXXXXXX")
+work=$(mktemp -d "${HEARTH_BENCH_ROOT:-$HOME}/hb.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/fc"
 git -C .. archive ad51c113027e974193ee3c5b5d75b850e81a68bf | tar -x -C "$work/fc"

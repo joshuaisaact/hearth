@@ -2,7 +2,7 @@
 
 Run `bash benchmark/run.sh` from a full clone on a disposable x86-64 Linux host with read/write KVM access, Docker, Node 24, npm, Python with pip, curl, tar, git and e2fsprogs. Use an unprivileged account with a short home path and several GiB free. The script uses temporary VM storage under the home directory and removes it on exit. Docker images and tool caches can persist. Results are written to `benchmark/results.json`.
 
-The Actions job uses one Ubuntu runner for both engines. On this benchmark branch it starts on changes to the benchmark code or workflow. The host must support hardware virtualization. Software emulation is excluded.
+The Actions job uses one Ubuntu runner for both engines. The workflow mounts an XFS loopback filesystem for both backends and requires working reflinks. Local runs use the home filesystem unless HEARTH_BENCH_ROOT selects a different directory. On this benchmark branch it starts on changes to the benchmark code or workflow. The host must support hardware virtualization. Software emulation is excluded.
 
 ## What the numbers mean
 
