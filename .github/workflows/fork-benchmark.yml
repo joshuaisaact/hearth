@@ -7,6 +7,10 @@ permissions:
   contents: read
 jobs:
   benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [512-idle, 2048-idle, 2048-loaded]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -28,7 +32,7 @@ jobs:
       - name: Measure branches through first command
         shell: bash
         run: |
-          if ! sg kvm -c 'node benchmark/fork.mjs' 2>&1 | tee "$RUNNER_TEMP/bench.log"; then
+          if ! sg kvm -c 'node benchmark/fork.mjs ${{ matrix.profile }}' 2>&1 | tee "$RUNNER_TEMP/bench.log"; then
             tail -18 "$RUNNER_TEMP/bench.log" | cut -c1-450 | sed 's/^/::error::/'
             exit 1
           fi
@@ -36,6 +40,6 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: fork-timings
+          name: fork-timings-${{ matrix.profile }}
           path: benchmark/results.json
           if-no-files-found: ignore
